@@ -13,13 +13,35 @@ import {
   Trash2,
   ChevronDown,
   ChevronRight,
+  PanelLeftClose,
+  PanelLeftOpen,
+  MoreVertical,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import NavRail from "../components/NavRail";
+import DragHandle from "../components/DragHandle";
+import { useResizablePanels } from "../hooks/useResizablePanels";
 import { fetchPdfs, getPdfUrl, streamExplanation, type PdfInfo } from "../api/client";
 
 pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
+
+function stripThinkTags(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .replace(/<\/?think>/g, "");
+}
+
+function stripCodeFenceWrapping(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("```markdown") && trimmed.endsWith("```")) {
+    return trimmed.slice(11, -3).trim();
+  }
+  if (trimmed.startsWith("```") && trimmed.endsWith("```")) {
+    return trimmed.slice(3, -3).trim();
+  }
+  return text;
+}
 
 interface ExplanationState {
   id: number;
@@ -259,6 +281,7 @@ function PdfPage({
 }
 
 export default function AssistedReader() {
+  const panels = useResizablePanels({ defaultLeftWidth: 224, defaultRightWidth: 420, minRightWidth: 300, maxRightWidth: 700 });
   const [pdfs, setPdfs] = useState<Record<string, PdfInfo>>({});
   const [selectedPdf, setSelectedPdf] = useState<string | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -269,8 +292,11 @@ export default function AssistedReader() {
   const [explanations, setExplanations] = useState<ExplanationState[]>([]);
   const [boxes, setBoxes] = useState<PersistedBox[]>([]);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const nextIdRef = useRef(0);
   const prevDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const prevSelectedPdfRef = useRef<string | null>(null);
+  const pdfDataRef = useRef<Record<string, { explanations: ExplanationState[]; boxes: PersistedBox[]; collapsed: Set<number> }>>({});
 
   useEffect(() => {
     fetchPdfs().then((data) => {
@@ -290,11 +316,33 @@ export default function AssistedReader() {
 
   useEffect(() => {
     if (!selectedPdf) return;
+
+    // Save previous PDF's state before switching
+    if (prevSelectedPdfRef.current && prevSelectedPdfRef.current !== selectedPdf) {
+      pdfDataRef.current[prevSelectedPdfRef.current] = {
+        explanations,
+        boxes,
+        collapsed,
+      };
+    }
+
     setLoading(true);
     setError(null);
     setPdfDoc(null);
-    setExplanations([]);
-    setBoxes([]);
+
+    // Restore saved state for the new PDF (or clear if none)
+    const saved = pdfDataRef.current[selectedPdf];
+    if (saved) {
+      setExplanations(saved.explanations);
+      setBoxes(saved.boxes);
+      setCollapsed(saved.collapsed);
+    } else {
+      setExplanations([]);
+      setBoxes([]);
+      setCollapsed(new Set());
+    }
+
+    prevSelectedPdfRef.current = selectedPdf;
 
     const loadingTask = pdfjsLib.getDocument({ url: getPdfUrl(selectedPdf) });
     let cancelled = false;
@@ -328,13 +376,15 @@ export default function AssistedReader() {
 
       streamExplanation(type, content, page, selectedPdf, {
         onToken: (token) => {
+          const cleaned = stripThinkTags(token);
+          if (!cleaned) return;
           setExplanations((prev) =>
-            prev.map((e) => (e.id === id ? { ...e, explanation: e.explanation + token } : e))
+            prev.map((e) => (e.id === id ? { ...e, explanation: e.explanation + cleaned } : e))
           );
         },
         onDone: () => {
           setExplanations((prev) =>
-            prev.map((e) => (e.id === id ? { ...e, streaming: false } : e))
+            prev.map((e) => (e.id === id ? { ...e, streaming: false, explanation: stripCodeFenceWrapping(e.explanation) } : e))
           );
         },
         onError: (err) => {
@@ -361,10 +411,14 @@ export default function AssistedReader() {
     [requestExplanation]
   );
 
-  const clearAll = useCallback(() => {
-    setExplanations([]);
-    setBoxes([]);
-    setCollapsed(new Set());
+  const deleteExplanation = useCallback((id: number) => {
+    setExplanations((prev) => prev.filter((e) => e.id !== id));
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setOpenMenuId(null);
   }, []);
 
   const toggleCollapse = useCallback((id: number) => {
@@ -383,42 +437,65 @@ export default function AssistedReader() {
       </div>
 
       {/* PDF Sidebar */}
-      <div className="w-56 flex-shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col">
-        <div className="px-4 py-3 border-b border-zinc-800">
-          <span className="text-sm font-semibold text-zinc-200">Reader</span>
+      {panels.leftCollapsed ? (
+        <div className="w-10 flex-shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col items-center pt-3">
+          <button
+            onClick={() => panels.setLeftCollapsed(false)}
+            className="text-zinc-500 hover:text-zinc-300 transition-colors"
+            title="Show documents"
+          >
+            <PanelLeftOpen size={16} />
+          </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-2 py-2">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider mono px-2">
-            Documents
-          </span>
-          <div className="space-y-1 mt-1.5">
-            {Object.entries(pdfs).map(([name, info]) => (
-              <button
-                key={name}
-                onClick={() => setSelectedPdf(name)}
-                className={`card w-full p-2 text-left hover:border-zinc-600 transition-colors ${
-                  selectedPdf === name ? "border-cyan-700" : ""
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <FileText size={12} className="text-zinc-500 flex-shrink-0" />
-                  <span
-                    className={`text-xs truncate ${
-                      selectedPdf === name ? "text-cyan-400" : "text-zinc-300"
-                    }`}
-                    title={name}
-                  >
-                    {name}
+      ) : (
+        <div
+          className="flex-shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col overflow-hidden"
+          style={{ width: panels.leftWidth }}
+        >
+          <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+            <span className="text-sm font-semibold text-zinc-200">Reader</span>
+            <button
+              onClick={() => panels.setLeftCollapsed(true)}
+              className="text-zinc-500 hover:text-zinc-300 transition-colors"
+              title="Hide documents"
+            >
+              <PanelLeftClose size={16} />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto px-2 py-2">
+            <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider mono px-2">
+              Documents
+            </span>
+            <div className="space-y-1 mt-1.5">
+              {Object.entries(pdfs).map(([name, info]) => (
+                <button
+                  key={name}
+                  onClick={() => setSelectedPdf(name)}
+                  className={`card w-full p-2 text-left hover:border-zinc-600 transition-colors ${
+                    selectedPdf === name ? "border-cyan-700" : ""
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <FileText size={12} className="text-zinc-500 flex-shrink-0" />
+                    <span
+                      className={`text-xs truncate ${
+                        selectedPdf === name ? "text-cyan-400" : "text-zinc-300"
+                      }`}
+                      title={name}
+                    >
+                      {name}
+                    </span>
+                  </div>
+                  <span className="text-[10px] mono text-zinc-600 ml-5">
+                    {info.element_count} elements
                   </span>
-                </div>
-                <span className="text-[10px] mono text-zinc-600 ml-5">
-                  {info.element_count} elements
-                </span>
-              </button>
-            ))}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
+      )}
+      <DragHandle onMouseDown={panels.startLeftResize} side="left" />
 
       {/* PDF View */}
       <div className="flex-1 flex flex-col min-w-0">
@@ -490,8 +567,14 @@ export default function AssistedReader() {
         </div>
       </div>
 
+      {/* Drag handle for resizing explanation panel */}
+      <DragHandle onMouseDown={panels.startRightResize} side="right" />
+
       {/* Explanation Panel */}
-      <div className="w-[420px] flex-shrink-0 bg-zinc-900 border-l border-zinc-800 flex flex-col">
+      <div
+        className="flex-shrink-0 bg-zinc-900 border-l border-zinc-800 flex flex-col"
+        style={{ width: panels.rightWidth }}
+      >
         <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <GraduationCap size={16} className="text-cyan-400" />
@@ -500,15 +583,6 @@ export default function AssistedReader() {
               <span className="text-[10px] mono text-zinc-600">({explanations.length})</span>
             )}
           </div>
-          {explanations.length > 0 && (
-            <button
-              onClick={clearAll}
-              className="btn-secondary btn p-1.5"
-              title="Clear all"
-            >
-              <Trash2 size={14} />
-            </button>
-          )}
         </div>
         <div className="flex-1 overflow-y-auto p-4">
           {explanations.length === 0 ? (
@@ -525,28 +599,56 @@ export default function AssistedReader() {
                 const isCollapsed = collapsed.has(exp.id);
                 return (
                   <div key={exp.id} className="border-b border-zinc-800 pb-3 last:border-b-0">
-                    <button
-                      onClick={() => toggleCollapse(exp.id)}
-                      className="w-full flex items-center gap-2 py-1.5 text-left hover:bg-zinc-800/50 rounded px-1 -mx-1"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight size={14} className="text-zinc-500 flex-shrink-0" />
-                      ) : (
-                        <ChevronDown size={14} className="text-zinc-500 flex-shrink-0" />
-                      )}
-                      <span className="text-[10px] font-semibold text-cyan-400 uppercase tracking-wider mono flex-shrink-0">
-                        {exp.type === "text" ? "Text" : "Image"}
-                      </span>
-                      <span className="text-[10px] mono text-zinc-600 flex-shrink-0">P{exp.page}</span>
-                      {exp.streaming && (
-                        <Loader2 size={12} className="animate-spin text-cyan-400 flex-shrink-0" />
-                      )}
-                      <span className="text-[10px] text-zinc-400 truncate ml-1">
-                        {exp.type === "text"
-                          ? `"${exp.content.slice(0, 60)}${exp.content.length > 60 ? "..." : ""}"`
-                          : `Image region on page ${exp.page}`}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-2 py-1.5 px-1 -mx-1">
+                      <button
+                        onClick={() => toggleCollapse(exp.id)}
+                        className="flex-1 flex items-center gap-2 text-left hover:bg-zinc-800/50 rounded px-1 min-w-0"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight size={14} className="text-zinc-500 flex-shrink-0" />
+                        ) : (
+                          <ChevronDown size={14} className="text-zinc-500 flex-shrink-0" />
+                        )}
+                        <span className="text-[10px] font-semibold text-cyan-400 uppercase tracking-wider mono flex-shrink-0">
+                          {exp.type === "text" ? "Text" : "Image"}
+                        </span>
+                        <span className="text-[10px] mono text-zinc-600 flex-shrink-0">P{exp.page}</span>
+                        {exp.streaming && (
+                          <Loader2 size={12} className="animate-spin text-cyan-400 flex-shrink-0" />
+                        )}
+                        <span className="text-[10px] text-zinc-400 truncate ml-1">
+                          {exp.type === "text"
+                            ? `"${exp.content.slice(0, 60)}${exp.content.length > 60 ? "..." : ""}"`
+                            : `Image region on page ${exp.page}`}
+                        </span>
+                      </button>
+                      <div className="relative flex-shrink-0">
+                        <button
+                          onClick={() => setOpenMenuId(openMenuId === exp.id ? null : exp.id)}
+                          className="text-zinc-500 hover:text-zinc-300 p-1 rounded hover:bg-zinc-800 transition-colors"
+                          title="More options"
+                        >
+                          <MoreVertical size={14} />
+                        </button>
+                        {openMenuId === exp.id && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-20"
+                              onClick={() => setOpenMenuId(null)}
+                            />
+                            <div className="absolute right-0 top-7 z-30 bg-zinc-800 border border-zinc-700 rounded shadow-lg py-1 min-w-[120px]">
+                              <button
+                                onClick={() => deleteExplanation(exp.id)}
+                                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-red-400 hover:bg-zinc-700 transition-colors"
+                              >
+                                <Trash2 size={12} />
+                                Delete
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
 
                     {!isCollapsed && (
                       <div className="space-y-2 mt-1">

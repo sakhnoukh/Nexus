@@ -1,10 +1,12 @@
 import { useState, useRef, useEffect } from "react";
-import { Send, User, Bot } from "lucide-react";
+import { Send, User, Bot, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import LeftSidebar from "../components/LeftSidebar";
 import RightSidebar from "../components/RightSidebar";
 import NavRail from "../components/NavRail";
+import DragHandle from "../components/DragHandle";
+import { useResizablePanels } from "../hooks/useResizablePanels";
 import {
   streamChat,
   fetchPdfs,
@@ -14,6 +16,7 @@ import {
 } from "../api/client";
 
 export default function Chatbot() {
+  const panels = useResizablePanels({ defaultLeftWidth: 256, defaultRightWidth: 320 });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [isQuerying, setIsQuerying] = useState(false);
@@ -116,9 +119,34 @@ export default function Chatbot() {
       </div>
 
       {/* Left Sidebar */}
-      <div className="w-64 flex-shrink-0 bg-zinc-900 border-r border-zinc-800">
-        <LeftSidebar refreshKey={refreshKey} onPdfsChanged={() => setRefreshKey((k) => k + 1)} />
-      </div>
+      {panels.leftCollapsed ? (
+        <div className="w-10 flex-shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col items-center pt-3">
+          <button
+            onClick={panels.toggleLeftSidebar}
+            className="text-zinc-500 hover:text-zinc-300 transition-colors"
+            title="Show sidebar"
+          >
+            <PanelLeftOpen size={16} />
+          </button>
+        </div>
+      ) : (
+        <>
+          <div
+            className="flex-shrink-0 bg-zinc-900 border-r border-zinc-800 overflow-hidden relative"
+            style={{ width: panels.leftWidth }}
+          >
+            <button
+              onClick={panels.toggleLeftSidebar}
+              className="absolute top-3 right-3 z-10 text-zinc-500 hover:text-zinc-300 transition-colors"
+              title="Hide sidebar"
+            >
+              <PanelLeftClose size={16} />
+            </button>
+            <LeftSidebar refreshKey={refreshKey} onPdfsChanged={() => setRefreshKey((k) => k + 1)} />
+          </div>
+          <DragHandle onMouseDown={panels.startLeftResize} side="left" />
+        </>
+      )}
 
       {/* Center Chat */}
       <div className="flex-1 flex flex-col min-w-0">
@@ -187,7 +215,11 @@ export default function Chatbot() {
       </div>
 
       {/* Right Sidebar */}
-      <div className="w-80 flex-shrink-0 bg-zinc-900 border-l border-zinc-800">
+      <DragHandle onMouseDown={panels.startRightResize} side="right" />
+      <div
+        className="flex-shrink-0 bg-zinc-900 border-l border-zinc-800"
+        style={{ width: panels.rightWidth }}
+      >
         <RightSidebar items={retrievedItems} isQuerying={isQuerying} />
       </div>
     </div>

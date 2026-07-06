@@ -1,24 +1,24 @@
-# Multimodal Support Engineer
+# Nexus — Multimodal RAG
 
-A zero-cost multimodal RAG pipeline that ingests technical PDF manuals, extracts text and engineering diagrams, and answers user queries using both text context and visual reasoning.
+A zero-cost multimodal RAG system that ingests technical PDFs, extracts text and engineering diagrams, indexes them for semantic search, and answers questions using both text context and visual understanding via a Vision-Language Model. Includes on-demand PDF summaries, a summary chat feature, and an Assisted Reading page for studying PDFs with AI explanations.
 
 ## How It Works
 
-1. **Extraction** — PDF is parsed with `pymupdf` to extract text per page and embedded images as JPGs
-2. **Indexing** — Each image is sent to a Vision-Language Model (Qwen3-VL) to generate a descriptive text summary. Both text chunks and image summaries are embedded with `BAAI/bge-m3` and indexed in ChromaDB. A UUID document store maps every embedding back to its raw source
-3. **Retrieval** — User query is embedded and matched against ChromaDB. Top-K results are resolved to their raw text/images via the document store
-4. **Generation** — Retrieved text context + base64 images are sent to Qwen3-VL for a streamed answer
+1. **Extraction** — PDFs are parsed with `pymupdf` to extract text per page (chunked with overlap) and embedded images as JPGs. Multiple PDFs are extracted in parallel.
+2. **Indexing** — Each image is sent to a Vision-Language Model (Qwen3-VL) to generate a descriptive text summary. Both text chunks and image summaries are embedded with `BAAI/bge-small-en-v1.5` and indexed in ChromaDB. VLM calls are TPM-rate-limited and retried with exponential backoff.
+3. **Retrieval** — User query is embedded and matched against ChromaDB. Top-K results are resolved to their raw text/images via the document store.
+4. **Generation** — Retrieved text context + base64 images are sent to Qwen3-VL for a streamed answer.
 
 ```
-[PDF] → pymupdf → Text + Images
-                    ↓
-              Qwen-VL summarizes images
-                    ↓
-         bge-m3 embeds text + summaries
-                    ↓
+[PDF] → pymupdf (parallel) → Text + Images
+                              ↓
+              Qwen-VL summarizes images (TPM-limited)
+                              ↓
+         bge-small embeds text + summaries (cached model)
+                              ↓
             ChromaDB indexes with UUIDs
-                    ↓
-         Query → Retrieve top-K → VLM answer
+                              ↓
+         Query → Retrieve top-K → VLM answer (streamed)
 ```
 
 ## Tech Stack
@@ -27,28 +27,58 @@ A zero-cost multimodal RAG pipeline that ingests technical PDF manuals, extracts
 |---|---|
 | PDF Parsing | `pymupdf` (fitz) |
 | Vector Database | ChromaDB (local persistent) |
-| Embedding Model | `BAAI/bge-m3` via `sentence-transformers` |
+| Embedding Model | `BAAI/bge-small-en-v1.5` via `sentence-transformers` |
 | Vision-Language Model | `Qwen/Qwen3-VL-8B-Instruct` via SiliconFlow |
-| Frontend | Streamlit |
+| Backend | FastAPI + uvicorn |
+| Frontend | React 18 + Vite + TypeScript + TailwindCSS |
+
+## Features
+
+### Chatbot (`/`)
+- SSE streaming RAG chat with context from active PDFs
+- Toggle which PDFs are active for retrieval
+- Retrieved images displayed inline for transparency
+
+### Summaries (`/summaries`)
+- Generate structured markdown summaries of any uploaded PDF
+- Customize focus areas and instructions
+- Chat with the summary for follow-up questions
+- Regenerate summaries with feedback
+
+### Assisted Reader (`/viewer`)
+- PDF.js renders PDF pages with transparent text layer overlay
+- **Text mode**: highlight text → auto-streams VLM explanation
+- **Box mode**: draw a bounding box on the canvas → crops region → sends to VLM
+- Multiple simultaneous selections with persistent box overlays
+- Collapsible explanation cards with meaningful labels
+- Zoom controls (50%–300%)
 
 ## Setup
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.12+
+- Node.js 18+
 - `poppler` and `tesseract` for PDF/image processing:
   ```bash
   brew install poppler tesseract
   ```
 
-### Installation
+### Backend
 
 ```bash
 git clone <repo-url>
-cd multimodal
+cd nexus
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
+```
+
+### Frontend
+
+```bash
+cd frontend
+npm install
 ```
 
 ### API Key
@@ -62,7 +92,7 @@ pip install -r requirements.txt
 
 ### Sample Data
 
-Place a technical PDF in `data/sample_manual.pdf`. A sample Arduino Uno datasheet can be downloaded:
+Place technical PDFs in `data/`. A sample Arduino Uno datasheet can be downloaded:
 ```bash
 mkdir -p data
 curl -L -o data/sample_manual.pdf "https://docs.arduino.cc/resources/datasheets/A000066-datasheet.pdf"
@@ -70,44 +100,99 @@ curl -L -o data/sample_manual.pdf "https://docs.arduino.cc/resources/datasheets/
 
 ## Usage
 
-### Option A: Command Line
+### Start the backend
 
 ```bash
-# Step 1: Extract text and images from PDF
-python -m src.extract
-
-# Step 2: Generate VLM summaries and build ChromaDB index
-python -m src.index
-
-# Step 3: Query the system
-python -m src.retrieve "What components are shown in the diagrams?"
+source venv/bin/activate
+uvicorn api.main:app --reload --port 8000
 ```
 
-### Option B: Streamlit UI
+### Start the frontend
 
 ```bash
-streamlit run app.py
+cd frontend
+npm run dev
 ```
 
-The sidebar has buttons to run extraction and indexing. The chat interface streams answers and displays retrieved diagrams inline for transparency.
+The app will be available at `http://localhost:5173`.
+
+### Upload PDFs
+
+Upload PDFs through the web UI or API:
+- **Web UI**: Use the upload button on the Chatbot or Summaries page
+- **API**: `POST /api/upload` with multipart files — auto-extracts and indexes
+
+PDFs can also be managed via API:
+- `GET /api/pdfs` — list all PDFs in the registry
+- `DELETE /api/pdfs/{name}` — remove a PDF
+- `PATCH /api/pdfs/{name}` — toggle active/inactive
+- `POST /api/rebuild` — full rebuild of the ChromaDB index
+
+## API Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/health` | Health check |
+| `GET` | `/api/pdfs` | List PDF registry |
+| `POST` | `/api/upload` | Upload + auto-ingest PDFs |
+| `DELETE` | `/api/pdfs/{name}` | Remove a PDF |
+| `PATCH` | `/api/pdfs/{name}` | Toggle active state |
+| `POST` | `/api/rebuild` | Full index rebuild |
+| `POST` | `/api/chat` | SSE streaming RAG chat |
+| `GET` | `/api/summaries` | List summaries |
+| `POST` | `/api/summaries/generate` | Generate a summary |
+| `GET` | `/api/summaries/{name}` | Get summary markdown |
+| `DELETE` | `/api/summaries/{name}` | Delete a summary |
+| `POST` | `/api/summaries/chat` | SSE streaming summary chat |
+| `POST` | `/api/summaries/feedback` | Regenerate with feedback |
+| `POST` | `/api/explain` | SSE streaming explanation (text or image) |
+| `GET` | `/api/pdf-file/{name}` | Serve raw PDF file |
+| `GET` | `/api/images/{filename}` | Serve extracted image |
 
 ## Project Structure
 
 ```
-multimodal/
+nexus/
+├── api/
+│   └── main.py              # FastAPI app — all endpoints
 ├── src/
-│   ├── config.py       # Central config (paths, models, API settings)
-│   ├── extract.py      # Phase 1: PDF → text + images
-│   ├── index.py        # Phase 2: VLM summaries + embeddings → ChromaDB
-│   └── retrieve.py     # Phase 3: Query → retrieval → multimodal answer
-├── app.py              # Phase 4: Streamlit chat UI
-├── data/               # Input PDFs
-├── extracted_images/   # Extracted diagram JPGs (auto-generated)
-├── chroma_db/          # ChromaDB persistent storage (auto-generated)
-├── document_store.json # UUID → content mapping (auto-generated)
+│   ├── config.py            # Central config (paths, models, API settings)
+│   ├── extract.py           # Phase 1: PDF → text + images (parallel extraction)
+│   ├── index.py             # Phase 2: VLM summaries + embeddings → ChromaDB (TPM-limited)
+│   ├── retrieve.py          # Phase 3: Query → retrieval → multimodal answer
+│   ├── summarize.py         # PDF summary generation + summary chat
+│   └── explain.py           # On-demand VLM explanations for Assisted Reader
+├── frontend/
+│   ├── package.json
+│   ├── vite.config.ts       # Vite + proxy /api → localhost:8000
+│   └── src/
+│       ├── App.tsx          # Routes: / (Chatbot), /summaries, /viewer (AssistedReader)
+│       ├── api/client.ts    # All API calls + SSE streaming helpers
+│       ├── components/
+│       │   ├── NavRail.tsx       # Left icon navigation
+│       │   ├── LeftSidebar.tsx   # PDF list + upload
+│       │   └── RightSidebar.tsx  # Context panel
+│       └── pages/
+│           ├── Chatbot.tsx       # RAG chat interface
+│           ├── Summaries.tsx     # Summary generation + chat
+│           └── AssistedReader.tsx  # PDF.js viewer + text/box selection + streaming explanations
+├── app.py                   # Legacy Streamlit app (deprecated)
+├── data/                    # Input PDFs
+├── extracted_images/        # Extracted diagram JPGs (auto-generated)
+├── chroma_db/               # ChromaDB persistent storage (auto-generated)
+├── document_store.json      # UUID → content mapping (auto-generated)
+├── pdf_registry.json        # PDF registry (auto-generated)
+├── summaries/               # Generated markdown summaries (auto-generated)
 ├── requirements.txt
-└── .env                # API key
+└── .env                     # API key (gitignored)
 ```
+
+## Performance
+
+- **Parallel extraction**: Multiple PDFs extracted simultaneously (4 workers)
+- **TPM-aware rate limiting**: VLM image summarization respects SiliconFlow's 40k TPM limit with a sliding-window rate limiter (target: 35k TPM)
+- **Retry with backoff**: Failed VLM calls retried up to 3 times (1s, 2s, 4s)
+- **Cached embedding model**: `SentenceTransformer` loaded once and reused across calls
 
 ## Cost
 

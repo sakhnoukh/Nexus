@@ -1,36 +1,42 @@
 {
   "AI Computer Vision Session 2.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 85,
     "has_summary": true,
     "summary_path": "/Users/samiakhnoukh/Documents/Personal Proejcts/multimodal/summaries/AI_Computer_Vision_Session_2.md"
   },
   "AI Computer Vision Session 3.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 98
   },
   "AI Computer Vision Session 4.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 104
   },
   "AI Computer Vision Session 5.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 126
   },
   "AI Computer Vision Session 6.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 112
   },
   "AI Computer Vision Session 7.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 88
   },
   "AI Computer Vision Session 8.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 148
   },
   "AI Computer Vision Session 9.pdf": {
-    "active": true,
+    "active": false,
     "element_count": 239
+  },
+  "LLMAll_en-US_FINAL.pdf": {
+    "active": true,
+    "element_count": 105,
+    "has_summary": true,
+    "summary_path": "/Users/samiakhnoukh/Documents/Personal Proejcts/nexus/summaries/LLMAll_en-US_FINAL.md"
   }
 }
