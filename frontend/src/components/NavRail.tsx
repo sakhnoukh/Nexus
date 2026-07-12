@@ -10,6 +10,7 @@ const navItems = [
 export default function NavRail() {
   return (
     <nav className="flex flex-col items-center gap-1 py-3">
+      <img src="/Nexus.png" alt="Nexus" className="w-15 h-15 object-contain mb-2" />
       {navItems.map(({ to, label, icon: Icon }) => (
         <NavLink
           key={to}

@@ -234,6 +234,8 @@ async def chat(request: ChatRequest):
             request.active_pdfs,
         )
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Retrieval failed: {e}")
 
     # Prepare retrieved items for SSE (exclude base64, add image_url)

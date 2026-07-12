@@ -60,6 +60,17 @@ interface PersistedBox {
   top: number;
   width: number;
   height: number;
+  color: string;
+}
+
+interface PersistedHighlight {
+  id: number;
+  page: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  color: string;
 }
 
 function multiplyTransform(m1: number[], m2: number[]): number[] {
@@ -79,6 +90,8 @@ function PdfPage({
   scale,
   mode,
   persistedBoxes,
+  persistedHighlights,
+  highlightColor,
   onTextSelect,
   onBoxSelect,
 }: {
@@ -87,8 +100,10 @@ function PdfPage({
   scale: number;
   mode: "text" | "box";
   persistedBoxes: PersistedBox[];
-  onTextSelect: (text: string, page: number) => void;
-  onBoxSelect: (base64: string, page: number, box: Omit<PersistedBox, "id">) => void;
+  persistedHighlights: PersistedHighlight[];
+  highlightColor: string;
+  onTextSelect: (text: string, page: number, rect: Omit<PersistedHighlight, "id" | "color"> | null) => void;
+  onBoxSelect: (base64: string, page: number, box: Omit<PersistedBox, "id" | "color">) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -174,7 +189,27 @@ function PdfPage({
     if (!selection || selection.isCollapsed) return;
     const text = selection.toString().trim();
     if (text.length < 3) return;
-    onTextSelect(text, pageNum);
+
+    let rect: Omit<PersistedHighlight, "id" | "color"> | null = null;
+    try {
+      const range = selection.getRangeAt(0);
+      const containerRect = containerRef.current?.getBoundingClientRect();
+      if (containerRect) {
+        const selRect = range.getBoundingClientRect();
+        rect = {
+          page: pageNum,
+          left: selRect.left - containerRect.left,
+          top: selRect.top - containerRect.top,
+          width: selRect.width,
+          height: selRect.height,
+        };
+      }
+    } catch {
+      // ignore
+    }
+
+    onTextSelect(text, pageNum, rect);
+    selection.removeAllRanges();
   }, [mode, pageNum, onTextSelect]);
 
   const handleBoxMouseDown = useCallback(
@@ -260,15 +295,37 @@ function PdfPage({
       />
       {boxRect && boxRect.width > 0 && (
         <div
-          className="absolute border-2 border-cyan-400 bg-cyan-400/10 pointer-events-none z-10"
-          style={{ left: boxRect.left, top: boxRect.top, width: boxRect.width, height: boxRect.height }}
+          className="absolute pointer-events-none z-10"
+          style={{ left: boxRect.left, top: boxRect.top, width: boxRect.width, height: boxRect.height, border: `2px solid ${highlightColor}`, backgroundColor: `${highlightColor}10` }}
         />
       )}
+      {persistedHighlights.map((hl) => (
+        <div
+          key={hl.id}
+          className="absolute pointer-events-none z-10"
+          style={{
+            left: hl.left,
+            top: hl.top,
+            width: hl.width,
+            height: hl.height,
+            backgroundColor: hl.color,
+            opacity: 0.3,
+            mixBlendMode: "multiply",
+          }}
+        />
+      ))}
       {persistedBoxes.map((box) => (
         <div
           key={box.id}
-          className="absolute border-2 border-cyan-500/60 bg-cyan-500/5 pointer-events-none z-10"
-          style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+          className="absolute pointer-events-none z-10"
+          style={{
+            left: box.left,
+            top: box.top,
+            width: box.width,
+            height: box.height,
+            border: `2px solid ${box.color}`,
+            backgroundColor: `${box.color}10`,
+          }}
         />
       ))}
       {!dimensions && (
@@ -293,10 +350,12 @@ export default function AssistedReader() {
   const [boxes, setBoxes] = useState<PersistedBox[]>([]);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
+  const [highlights, setHighlights] = useState<PersistedHighlight[]>([]);
+  const [highlightColor, setHighlightColor] = useState("#facc15");
   const nextIdRef = useRef(0);
   const prevDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const prevSelectedPdfRef = useRef<string | null>(null);
-  const pdfDataRef = useRef<Record<string, { explanations: ExplanationState[]; boxes: PersistedBox[]; collapsed: Set<number> }>>({});
+  const pdfDataRef = useRef<Record<string, { explanations: ExplanationState[]; boxes: PersistedBox[]; collapsed: Set<number>; highlights: PersistedHighlight[] }>>({});
 
   useEffect(() => {
     fetchPdfs().then((data) => {
@@ -323,6 +382,7 @@ export default function AssistedReader() {
         explanations,
         boxes,
         collapsed,
+        highlights,
       };
     }
 
@@ -336,10 +396,12 @@ export default function AssistedReader() {
       setExplanations(saved.explanations);
       setBoxes(saved.boxes);
       setCollapsed(saved.collapsed);
+      setHighlights(saved.highlights ?? []);
     } else {
       setExplanations([]);
       setBoxes([]);
       setCollapsed(new Set());
+      setHighlights([]);
     }
 
     prevSelectedPdfRef.current = selectedPdf;
@@ -398,17 +460,23 @@ export default function AssistedReader() {
   );
 
   const handleTextSelect = useCallback(
-    (text: string, page: number) => requestExplanation("text", text, page),
-    [requestExplanation]
+    (text: string, page: number, rect: Omit<PersistedHighlight, "id" | "color"> | null) => {
+      if (rect) {
+        const hlId = ++nextIdRef.current;
+        setHighlights((prev) => [...prev, { ...rect, id: hlId, color: highlightColor }]);
+      }
+      requestExplanation("text", text, page);
+    },
+    [requestExplanation, highlightColor]
   );
 
   const handleBoxSelect = useCallback(
-    (base64: string, page: number, box: Omit<PersistedBox, "id">) => {
+    (base64: string, page: number, box: Omit<PersistedBox, "id" | "color">) => {
       const boxId = ++nextIdRef.current;
-      setBoxes((prev) => [...prev, { ...box, id: boxId }]);
+      setBoxes((prev) => [...prev, { ...box, id: boxId, color: highlightColor }]);
       requestExplanation("image", base64, page);
     },
-    [requestExplanation]
+    [requestExplanation, highlightColor]
   );
 
   const deleteExplanation = useCallback((id: number) => {
@@ -517,6 +585,16 @@ export default function AssistedReader() {
             </button>
           </div>
           <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] mono text-zinc-500">Color</span>
+              <input
+                type="color"
+                value={highlightColor}
+                onChange={(e) => setHighlightColor(e.target.value)}
+                className="w-6 h-6 rounded cursor-pointer bg-transparent border border-zinc-700"
+                title="Highlight & box color"
+              />
+            </div>
             <span className="text-xs mono text-zinc-600">
               {pdfDoc ? `${pdfDoc.numPages} pages` : ""}
             </span>
@@ -553,6 +631,8 @@ export default function AssistedReader() {
                   scale={scale}
                   mode={mode}
                   persistedBoxes={boxes.filter((b) => b.page === i + 1)}
+                  persistedHighlights={highlights.filter((h) => h.page === i + 1)}
+                  highlightColor={highlightColor}
                   onTextSelect={handleTextSelect}
                   onBoxSelect={handleBoxSelect}
                 />
