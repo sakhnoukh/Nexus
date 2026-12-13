@@ -176,6 +176,13 @@ nexus/
 │           ├── Chatbot.tsx       # RAG chat interface
 │           ├── Summaries.tsx     # Summary generation + chat
 │           └── AssistedReader.tsx  # PDF.js viewer + text/box selection + streaming explanations
+├── eval/
+│   ├── questions.jsonl      # 50-question eval set (text_factual, cross_page, diagram, unanswerable)
+│   ├── run_eval.py          # Eval harness: retrieval metrics + VLM generation + LLM-as-judge
+│   ├── report.md            # Auto-generated eval report (from results/raw.jsonl)
+│   ├── README.md            # Reproduction guide
+│   └── results/
+│       └── raw.jsonl        # Per-question audit log (auto-generated)
 ├── app.py                   # Legacy Streamlit app (deprecated)
 ├── data/                    # Input PDFs
 ├── extracted_images/        # Extracted diagram JPGs (auto-generated)
@@ -186,6 +193,24 @@ nexus/
 ├── requirements.txt
 └── .env                     # API key (gitignored)
 ```
+
+## Evaluation
+
+Retrieval quality is measured by `eval/run_eval.py` over a fixed 50-question set (`eval/questions.jsonl`) spanning 4 public PDFs. See [`eval/README.md`](eval/README.md) for the full reproduction guide and [`eval/report.md`](eval/report.md) for the latest generated report.
+
+Latest run (`--retrieval-only`, deterministic, $0.00):
+
+| Metric | Value | n |
+|---|---|---|
+| **Recall@3** | 0.857 (85.7%) | 42 |
+| **Recall@5** | 0.929 (92.9%) | 42 |
+| **Recall@10** | 0.952 (95.2%) | 42 |
+| **MRR@10** | 0.806 | 42 |
+| **Diagram Recall@5** (exact `image_id` match) | 0.900 (90.0%) | 10 |
+| **Retrieval latency p50** | 20.0 ms | 50 |
+| **Retrieval latency p95** | 40.7 ms | 50 |
+
+Generation & LLM-as-judge metrics are currently `n/a (skipped: --retrieval-only)` — run `python eval/run_eval.py` without the flag for the full VLM generation + judge pass.
 
 ## Performance
 

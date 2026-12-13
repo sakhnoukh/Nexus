@@ -1,5 +1,6 @@
 import json
 import base64
+import threading
 from pathlib import Path
 from typing import Generator
 
@@ -7,12 +8,39 @@ from src.config import (
     DOCUMENT_STORE_PATH,
     CHROMA_DB_DIR,
     CHROMA_COLLECTION_NAME,
-    EMBEDDING_MODEL_NAME,
     TOP_K_RESULTS,
     SILICONFLOW_API_KEY,
     SILICONFLOW_BASE_URL,
     VLM_MODEL_NAME,
 )
+from src.index import _get_embedder
+
+_document_store_cache = None
+_chroma_client = None
+_chroma_client_lock = threading.Lock()
+
+
+def _load_document_store() -> dict:
+    """Load document_store.json, cached by (path, mtime) so edits are picked up."""
+    global _document_store_cache
+    if not DOCUMENT_STORE_PATH.exists():
+        return {}
+    key = (str(DOCUMENT_STORE_PATH), DOCUMENT_STORE_PATH.stat().st_mtime)
+    if _document_store_cache is None or _document_store_cache[0] != key:
+        store = json.loads(DOCUMENT_STORE_PATH.read_text())
+        _document_store_cache = (key, store)
+    return _document_store_cache[1]
+
+
+def _get_chroma_client():
+    """Return a singleton chromadb.PersistentClient for CHROMA_DB_DIR."""
+    global _chroma_client
+    if _chroma_client is None:
+        with _chroma_client_lock:
+            if _chroma_client is None:
+                import chromadb
+                _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
+    return _chroma_client
 
 
 def retrieve_and_answer(query: str, top_k: int = TOP_K_RESULTS, active_pdfs: list[str] | None = None) -> dict:
@@ -47,28 +75,20 @@ def retrieve_and_answer_stream(
     return results, stream
 
 
-def _retrieve(query: str, top_k: int, active_pdfs: list[str] | None = None) -> list[dict]:
-    """Embed query, search ChromaDB, resolve UUIDs to raw content.
+def retrieve_only(query: str, top_k: int = TOP_K_RESULTS, active_pdfs: list[str] | None = None) -> list[dict]:
+    """Embed query, search ChromaDB, resolve UUIDs to store entries.
 
+    Retrieval only — no VLM calls and no image base64 encoding.
     If active_pdfs is provided, filters results to only those PDFs.
     """
-    import chromadb
-    from sentence_transformers import SentenceTransformer
+    store = _load_document_store()
 
-    if not DOCUMENT_STORE_PATH.exists():
-        raise FileNotFoundError(
-            "document_store.json not found. Run extract.py and index.py first."
-        )
+    query_embedding = _get_embedder().encode(
+        query, normalize_embeddings=True
+    ).tolist()
 
-    store: dict = json.loads(DOCUMENT_STORE_PATH.read_text())
+    collection = _get_chroma_client().get_collection(CHROMA_COLLECTION_NAME)
 
-    embedder = SentenceTransformer(EMBEDDING_MODEL_NAME)
-    query_embedding = embedder.encode(query, normalize_embeddings=True).tolist()
-
-    client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
-    collection = client.get_collection(CHROMA_COLLECTION_NAME)
-
-    # Build where filter for active PDFs
     where_filter = None
     if active_pdfs:
         where_filter = {"source_pdf": {"$in": active_pdfs}}
@@ -77,31 +97,85 @@ def _retrieve(query: str, top_k: int, active_pdfs: list[str] | None = None) -> l
         query_embeddings=[query_embedding],
         n_results=top_k,
         where=where_filter,
+        include=["metadatas", "distances"],
     )
 
+    ids = search_results["ids"][0]
+    metadatas = (search_results.get("metadatas") or [[]])[0] or []
+    distances = (search_results.get("distances") or [[]])[0] or []
+
     retrieved_items = []
-    for i, uuid_ in enumerate(search_results["ids"][0]):
+    for i, uuid_ in enumerate(ids):
         entry = store.get(uuid_)
         if not entry:
             continue
 
-        item = {
+        meta = metadatas[i] if i < len(metadatas) else None
+        meta = meta or {}
+        distance = distances[i] if i < len(distances) else 0.0
+
+        retrieved_items.append({
             "uuid": uuid_,
             "type": entry["type"],
             "content": entry["content"],
             "path": entry.get("path"),
             "page": entry.get("page", 0),
             "source_pdf": entry.get("source_pdf", ""),
-            "distance": search_results["distances"][0][i],
-        }
-
-        # For images, load the actual image file as base64
-        if entry["type"] == "image" and entry.get("path"):
-            item["image_base64"] = _encode_image_base64(entry["path"])
-
-        retrieved_items.append(item)
+            "image_id": meta.get("image_id") or (
+                Path(entry["path"]).stem
+                if entry["type"] == "image" and entry.get("path")
+                else ""
+            ),
+            "distance": distance,
+            "score": 1.0 - distance,
+        })
 
     return retrieved_items
+
+
+def _retrieve(query: str, top_k: int, active_pdfs: list[str] | None = None) -> list[dict]:
+    """Retrieve items and attach base64-encoded images for VLM prompting."""
+    retrieved_items = retrieve_only(query, top_k, active_pdfs)
+
+    for item in retrieved_items:
+        if (
+            item["type"] == "image"
+            and item.get("path")
+            and Path(item["path"]).exists()
+        ):
+            item["image_base64"] = _encode_image_base64(item["path"])
+
+    return retrieved_items
+
+
+def generate_answer_with_usage(
+    query: str,
+    retrieved_items: list[dict],
+    temperature: float = 0.0,
+    max_tokens: int = 1024,
+) -> dict:
+    """Generate a VLM answer and return it with token usage metadata."""
+    from openai import OpenAI
+
+    client = OpenAI(api_key=SILICONFLOW_API_KEY, base_url=SILICONFLOW_BASE_URL)
+
+    messages = _build_multimodal_messages(query, retrieved_items)
+
+    response = client.chat.completions.create(
+        model=VLM_MODEL_NAME,
+        messages=messages,
+        max_tokens=max_tokens,
+        temperature=temperature,
+    )
+
+    usage = response.usage
+    return {
+        "answer": (response.choices[0].message.content or "").strip(),
+        "input_tokens": usage.prompt_tokens if usage else None,
+        "output_tokens": usage.completion_tokens if usage else None,
+        "total_tokens": usage.total_tokens if usage else None,
+        "model": VLM_MODEL_NAME,
+    }
 
 
 def _generate_answer(query: str, retrieved_items: list[dict]) -> str:

@@ -21,9 +21,17 @@ TOP_K_RESULTS = 3
 CHUNK_SIZE = 500
 CHUNK_OVERLAP = 100
 
-SILICONFLOW_API_KEY = os.getenv("SILICONFLOW_API_KEY", "")
-SILICONFLOW_BASE_URL = "https://api.siliconflow.com/v1"
-VLM_MODEL_NAME = "Qwen/Qwen3-VL-8B-Instruct"
+_siliconflow_key = os.getenv("SILICONFLOW_API_KEY", "")
+_openrouter_key = os.getenv("OPEN_ROUTER_API", "") or os.getenv("OPENROUTER_API_KEY", "")
+
+if _openrouter_key and not _siliconflow_key:
+    SILICONFLOW_API_KEY = _openrouter_key
+    SILICONFLOW_BASE_URL = os.getenv("VLM_BASE_URL", "https://openrouter.ai/api/v1")
+    VLM_MODEL_NAME = os.getenv("VLM_MODEL_NAME", "nvidia/nemotron-3.5-super-vl:free")
+else:
+    SILICONFLOW_API_KEY = _siliconflow_key
+    SILICONFLOW_BASE_URL = os.getenv("VLM_BASE_URL", "https://api.siliconflow.com/v1")
+    VLM_MODEL_NAME = os.getenv("VLM_MODEL_NAME", "Qwen/Qwen3-VL-8B-Instruct")
 
 VLM_SUMMARY_PROMPT = (
     "You are a technical documentation assistant. Describe this engineering diagram "

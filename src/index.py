@@ -43,6 +43,14 @@ def _get_embedder():
     return _embedder
 
 
+def _derive_image_id(entry: dict) -> str:
+    return entry.get("image_id") or (
+        Path(entry["path"]).stem
+        if entry.get("type") == "image" and entry.get("path")
+        else ""
+    )
+
+
 class TPMRateLimiter:
     """Sliding-window rate limiter for tokens-per-minute budgets."""
 
@@ -157,6 +165,7 @@ def incremental_index(progress_callback: ProgressCallback = None) -> int:
             "page": entry.get("page", 0),
             "path": entry.get("path") or "",
             "source_pdf": entry.get("source_pdf", ""),
+            "image_id": _derive_image_id(entry),
         })
 
     if not new_ids:
@@ -356,6 +365,7 @@ def _index_in_chromadb(store: dict, progress_callback: ProgressCallback = None) 
             "page": entry.get("page", 0),
             "path": entry.get("path") or "",
             "source_pdf": entry.get("source_pdf", ""),
+            "image_id": _derive_image_id(entry),
         })
 
     if ids:

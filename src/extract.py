@@ -45,6 +45,7 @@ def extract_pdf_to_elements(pdf_path: Path) -> list[dict]:
                     "path": None,
                     "page": page_num + 1,
                     "source_pdf": source_name,
+                    "image_id": None,
                 }
                 new_elements.append({**entry, "uuid": elem_id})
 
@@ -86,6 +87,7 @@ def extract_pdf_to_elements(pdf_path: Path) -> list[dict]:
                 "path": str(img_path),
                 "page": page_num + 1,
                 "source_pdf": source_name,
+                "image_id": elem_id_placeholder,
             }
             new_elements.append({**entry, "uuid": elem_id})
 

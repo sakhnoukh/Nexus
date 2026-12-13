@@ -8,3 +8,7 @@ extracted_images/
 chroma_db/
 document_store.json
 data/
+frontend/node_modules/
+.DS_Store
+eval/results/*_cache.json
+node_modules/
